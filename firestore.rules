@@ -1,0 +1,53 @@
+rules_version = '2';
+
+// Who can see and change what in the Battle of the Bands database.
+// Paste this whole file into Firebase: Firestore Database > Rules > Publish.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isAdmin() {
+      return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+    function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+
+    // Organizers. Added by hand in the Firebase console, never from the site.
+    match /admins/{uid} {
+      allow get: if isOwner(uid);
+      allow list, write: if false;
+    }
+
+    // Announcements: anyone can read, only organizers post.
+    match /news/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // One document per band, keyed by the band leader's sign-in ID.
+    match /bands/{uid} {
+      // A band sees only its own; organizers see all.
+      allow read: if isAdmin() || isOwner(uid);
+
+      // A band can sign up once, and always starts out waiting for review.
+      allow create: if isOwner(uid)
+        && request.resource.data.uid == uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.statusNote == ''
+        && request.resource.data.changes.size() == 0
+        && request.resource.data.msgs.size() == 0;
+
+      // Organizers can change anything.
+      // While waiting for review, a band can edit its own details, but never its status.
+      // After review, a band can only add change requests and messages.
+      allow update: if isAdmin() || (isOwner(uid) && (
+        resource.data.status == 'pending'
+          ? !changed().hasAny(['uid', 'status', 'statusNote', 'reviewedAt', 'adminReadAt', 'changes', 'submittedAt'])
+            || changed().hasOnly(['msgs', 'bandReadAt'])
+          : changed().hasOnly(['changes', 'msgs', 'bandReadAt'])
+      ));
+
+      allow delete: if isAdmin();
+    }
+  }
+}
